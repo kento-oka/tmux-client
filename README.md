@@ -33,6 +33,12 @@ mise use -g github:kento-oka/tmux-client
 go install github.com/kento-oka/tmux-client/cmd/tm@latest
 ```
 
+[Releases](https://github.com/kento-oka/tmux-client/releases)のファイルが、このリポジトリのGitHub Actionsで作られたことは、GitHub CLIで確かめられます（v0.1.1以降）。
+
+```sh
+gh attestation verify tm_linux_amd64.tar.gz --repo kento-oka/tmux-client
+```
+
 アンインストールするときは、`tm` のファイルを消してください。設定ファイルなどは作りません。
 
 ## 使い方
