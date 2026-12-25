@@ -1,0 +1,28 @@
+version: 2
+project_name: tm
+
+before:
+  hooks:
+    - sh scripts/third-party-licenses.sh THIRD_PARTY_LICENSES
+
+builds:
+  - main: ./cmd/tm
+    binary: tm
+    env: [CGO_ENABLED=0]
+    flags: [-trimpath]
+    ldflags: ["-s -w -X main.version={{ .Version }}"]
+    goos: [linux, darwin]
+    goarch: [amd64, arm64]
+
+archives:
+  # install.shがこの名前で取得するので、変えるときは合わせて直す。
+  - name_template: "tm_{{ .Os }}_{{ .Arch }}"
+    formats: [tar.gz]
+    files: [LICENSE, README.md, THIRD_PARTY_LICENSES]
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  filters:
+    exclude: ["^docs", "^test", "^ci", "^chore"]
