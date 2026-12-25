@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"testing"
 )
 
@@ -45,6 +46,13 @@ func mustCreate(t *testing.T, name string) Session {
 func TestSessionLifecycle(t *testing.T) {
 	isolate(t)
 	c := Client{}
+
+	// 改行とタブで、一覧に偽の行を足そうとするディレクトリ名
+	hostile := filepath.Join(os.Getenv("HOME"), "x\n$99\t1\t1\tforged\tbash\ty")
+	if err := os.Mkdir(hostile, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(hostile)
 
 	if got := mustList(t); len(got) != 0 {
 		t.Fatalf("サーバーがないときの一覧 = %v, want 空", got)

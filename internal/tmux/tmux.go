@@ -25,9 +25,10 @@ type Client struct{}
 // ErrStale は、一覧を取った後に対象のセッションがなくなったか、別物に変わったことを表す。
 var ErrStale = errors.New("対象のセッションが見つかりません")
 
-// パスにはタブが入り得るので、最後の列に置く。
-const listFormat = "#{session_id}\t#{session_created}\t#{session_activity}\t" +
-	"#{session_name}\t#{pane_current_command}\t#{pane_current_path}"
+// プログラム名とディレクトリ名には改行やタブが入り得る。
+// そのまま出力させると偽の行を作られ、別のセッションを操作してしまうので「?」に置き換える。
+const listFormat = "#{session_id}\t#{session_created}\t#{session_activity}\t#{session_name}\t" +
+	"#{s/[\n\t]/?/:pane_current_command}\t#{s/[\n\t]/?/:pane_current_path}"
 
 // List は、tmuxのサーバーが動いていなければ空の一覧を返す。
 func (Client) List() ([]Session, error) {
@@ -40,9 +41,9 @@ func (Client) List() ([]Session, error) {
 	}
 	var sessions []Session
 	for line := range strings.Lines(out) {
-		f := strings.SplitN(strings.TrimSuffix(line, "\n"), "\t", 6)
+		f := strings.Split(strings.TrimSuffix(line, "\n"), "\t")
 		if len(f) != 6 {
-			continue // ディレクトリ名に改行があると、続きが別の行として出る
+			return nil, fmt.Errorf("tmuxの出力を読み取れません: %q", line)
 		}
 		created, err1 := strconv.ParseInt(f[1], 10, 64)
 		activity, err2 := strconv.ParseInt(f[2], 10, 64)
@@ -109,13 +110,15 @@ func (c Client) runOn(s Session, args ...string) error {
 
 // check は、sが今も同じセッションを指しているか調べる。
 // IDはサーバーが起動し直すと$0から振り直されるので、作成時刻も比べる。
-func (c Client) check(s Session) error {
-	sessions, err := c.List()
-	if err != nil {
+// 名前などの外から決められる値は使わず、tmuxが決める値だけで判断する。
+func (Client) check(s Session) error {
+	out, err := run("list-sessions", "-F", "#{session_id}\t#{session_created}")
+	if err != nil && !noServer(err) {
 		return err
 	}
-	for _, now := range sessions {
-		if now.ID == s.ID && now.Created == s.Created {
+	want := fmt.Sprintf("%s\t%d", s.ID, s.Created)
+	for line := range strings.Lines(out) {
+		if strings.TrimSuffix(line, "\n") == want {
 			return nil
 		}
 	}
