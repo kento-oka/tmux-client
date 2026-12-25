@@ -1,9 +1,16 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"runtime/debug"
+
+	tea "charm.land/bubbletea/v2"
+
+	"github.com/kento-oka/tmux-client/internal/tmux"
+	"github.com/kento-oka/tmux-client/internal/ui"
 )
 
 // version はリリースビルド時に -ldflags で埋め込む。
@@ -30,8 +37,27 @@ func main() {
 		}
 		return
 	}
-	fmt.Fprintln(os.Stderr, "tm: 一覧画面はまだ開発中です")
-	os.Exit(1)
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, "tm:", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	if _, err := exec.LookPath("tmux"); err != nil {
+		return errors.New("tmuxが見つかりません。先にtmuxをインストールしてください")
+	}
+	dir, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	client := tmux.Client{}
+	currentID, err := client.CurrentID()
+	if err != nil {
+		return fmt.Errorf("今いるセッションを調べられません: %w", err)
+	}
+	_, err = tea.NewProgram(ui.New(client, currentID, dir)).Run()
+	return err
 }
 
 func versionString() string {
