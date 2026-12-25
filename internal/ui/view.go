@@ -2,7 +2,6 @@ package ui
 
 import (
 	"fmt"
-	"os"
 	"strings"
 	"time"
 	"unicode"
@@ -32,10 +31,10 @@ func (m Model) View() tea.View {
 
 	visible := m.visible()
 	rows := max(1, m.height-chromeHeight)
-	table := newTable(visible, m.width)
+	table := newTable(visible, m.width, m.home)
 
 	lines := []string{
-		titleStyle.Render(fit("tm  "+fmt.Sprintf("%dセッション", len(visible)), m.width)),
+		titleStyle.Render(fit(m.titleText(len(visible)), m.width)),
 		faintStyle.Render(table.header()),
 	}
 	// 選択行が必ず見えるようにずらす。
@@ -53,15 +52,57 @@ func (m Model) View() tea.View {
 	for len(lines) < rows+3 {
 		lines = append(lines, "")
 	}
-	lines = append(lines, m.statusLine(), faintStyle.Render(fit(m.helpText(), m.width)))
+	status := m.statusLine()
+	if m.inputting() {
+		label := m.inputLabel()
+		m.input.SetWidth(max(1, m.width-lipgloss.Width(label)-1))
+		status = label + m.input.View()
+		if c := m.input.Cursor(); c != nil {
+			c.X += lipgloss.Width(label)
+			c.Y = len(lines)
+			v.Cursor = c
+		}
+	}
+	lines = append(lines, status, faintStyle.Render(fit(m.helpText(), m.width)))
 	v.SetContent(strings.Join(lines, "\n"))
 	return v
 }
 
-func (m Model) emptyText() string { return "セッションがありません。nで新規作成" }
+func (m Model) titleText(count int) string {
+	title := fmt.Sprintf("tm  %dセッション", count)
+	if m.filter != "" && m.mode != modeFilter {
+		title += "  絞り込み: " + m.filter + "（Escで解除）"
+	}
+	return title
+}
+
+func (m Model) emptyText() string {
+	if m.filter != "" {
+		return "該当するセッションがありません"
+	}
+	return "セッションがありません。nで新規作成"
+}
+
+func (m Model) inputLabel() string {
+	switch m.mode {
+	case modeCreate:
+		return "名前（空なら番号）: "
+	case modeRename:
+		return "新しい名前: "
+	}
+	return "絞り込み: "
+}
 
 func (m Model) statusLine() string {
 	switch {
+	case m.mode == modeConfirmKill:
+		s := m.target
+		name := s.Name
+		if s.ID == m.currentID {
+			name += "（今いるセッション）"
+		}
+		return errorStyle.Render(fit(fmt.Sprintf("%s を終了しますか？ y/n  %s  %s",
+			name, s.Command, shortPath(s.Path, m.home)), m.width))
 	case m.message != "":
 		return errorStyle.Render(fit(m.message, m.width))
 	case m.listErr != nil:
@@ -70,7 +111,15 @@ func (m Model) statusLine() string {
 	return ""
 }
 
-func (m Model) helpText() string { return "Enter アタッチ  q 閉じる" }
+func (m Model) helpText() string {
+	switch {
+	case m.mode == modeConfirmKill:
+		return "y 終了する  ほかのキー 取り消し"
+	case m.inputting():
+		return "Enter 決定  Esc 取り消し"
+	}
+	return "Enter アタッチ  n 新規  r リネーム  x 終了  / 絞り込み  q 閉じる"
+}
 
 // table は、端末の幅に合わせた一覧の列幅を持つ。幅が0の列は表示しない。
 type table struct {
@@ -86,9 +135,8 @@ const (
 	minPathWidth  = 12
 )
 
-func newTable(sessions []tmux.Session, width int) table {
-	t := table{width: width, name: 4, command: 6, now: time.Now()}
-	t.home, _ = os.UserHomeDir()
+func newTable(sessions []tmux.Session, width int, home string) table {
+	t := table{width: width, name: 4, command: 6, now: time.Now(), home: home}
 	for _, s := range sessions {
 		t.name = min(max(t.name, lipgloss.Width(s.Name)), 30)
 		t.command = min(max(t.command, lipgloss.Width(s.Command)), 16)
