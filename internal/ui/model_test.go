@@ -15,19 +15,19 @@ type fakeBackend struct {
 	killed   []tmux.Session
 }
 
-func (f *fakeBackend) List() ([]tmux.Session, error)      { return f.sessions, nil }
-func (f *fakeBackend) Create(_, _ string) (string, error) { return "", nil }
-func (f *fakeBackend) Rename(_, _ string) error           { return nil }
-func (f *fakeBackend) Kill(s tmux.Session) error          { f.killed = append(f.killed, s); return nil }
-func (f *fakeBackend) Switch(string) error                { return nil }
-func (f *fakeBackend) AttachCmd(string) *exec.Cmd         { return exec.Command("true") }
+func (f *fakeBackend) List() ([]tmux.Session, error)             { return f.sessions, nil }
+func (f *fakeBackend) Create(string) (tmux.Session, error)       { return tmux.Session{}, nil }
+func (f *fakeBackend) Rename(tmux.Session, string) error         { return nil }
+func (f *fakeBackend) Kill(s tmux.Session) error                 { f.killed = append(f.killed, s); return nil }
+func (f *fakeBackend) Switch(tmux.Session) error                 { return nil }
+func (f *fakeBackend) AttachCmd(tmux.Session) (*exec.Cmd, error) { return exec.Command("true"), nil }
 
 func TestKillNeedsConfirmation(t *testing.T) {
 	first := tmux.Session{ID: "$0", Name: "0", Created: 1}
 	second := tmux.Session{ID: "$1", Name: "1", Created: 2}
 	backend := &fakeBackend{sessions: []tmux.Session{first, second}}
 
-	var m tea.Model = New(backend, "", "/")
+	var m tea.Model = New(backend, "")
 	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
 	m, _ = m.Update(tea.KeyPressMsg{Code: 'x', Text: "x"})
 	if len(backend.killed) != 0 {

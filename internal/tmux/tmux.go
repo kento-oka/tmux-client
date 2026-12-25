@@ -42,7 +42,7 @@ func (Client) List() ([]Session, error) {
 	for line := range strings.Lines(out) {
 		f := strings.SplitN(strings.TrimSuffix(line, "\n"), "\t", 6)
 		if len(f) != 6 {
-			return nil, fmt.Errorf("tmuxの出力を読み取れません: %q", line)
+			continue // ディレクトリ名に改行があると、続きが別の行として出る
 		}
 		created, err1 := strconv.ParseInt(f[1], 10, 64)
 		activity, err2 := strconv.ParseInt(f[2], 10, 64)
@@ -57,46 +57,74 @@ func (Client) List() ([]Session, error) {
 	return sessions, nil
 }
 
-// Create は、アタッチせずにセッションを作り、IDを返す。nameが空ならtmuxが番号を付ける。
-func (Client) Create(name, dir string) (string, error) {
-	args := []string{"new-session", "-d", "-P", "-F", "#{session_id}", "-c", dir}
+// Create は、アタッチせずに今いるディレクトリでセッションを作る。nameが空ならtmuxが番号を付ける。
+// 返り値にはIDと作成時刻だけが入る。
+func (Client) Create(name string) (Session, error) {
+	// ディレクトリを -c で渡すと「#(...)」がコマンドとして実行されるので、
+	// 指定せず、tmuxに今いるディレクトリを使わせる。
+	args := []string{"new-session", "-d", "-P", "-F", "#{session_id}\t#{session_created}"}
 	if name != "" {
-		args = append(args, "-s", name)
+		args = append(args, "-s", literal(name))
 	}
 	out, err := run(args...)
-	return strings.TrimSpace(out), err
+	if err != nil {
+		return Session{}, err
+	}
+	id, created, _ := strings.Cut(strings.TrimSpace(out), "\t")
+	s := Session{ID: id}
+	s.Created, err = strconv.ParseInt(created, 10, 64)
+	return s, err
 }
 
-func (Client) Rename(id, name string) error {
+func (c Client) Rename(s Session, name string) error {
 	// 「-」で始まる名前がオプションと解釈されないように、-- を挟む。
-	_, err := run("rename-session", "-t", id, "--", name)
+	return c.runOn(s, "rename-session", "-t", s.ID, "--", literal(name))
+}
+
+func (c Client) Kill(s Session) error {
+	return c.runOn(s, "kill-session", "-t", s.ID)
+}
+
+// Switch は、tmuxの中から別のセッションに切り替える。
+func (c Client) Switch(s Session) error {
+	return c.runOn(s, "switch-client", "-t", s.ID)
+}
+
+// AttachCmd は、アタッチするコマンドを返す。実行は呼び出し側で行う。
+func (c Client) AttachCmd(s Session) (*exec.Cmd, error) {
+	if err := c.check(s); err != nil {
+		return nil, err
+	}
+	return exec.Command("tmux", "attach-session", "-t", s.ID), nil
+}
+
+// runOn は、sが今も同じセッションを指しているときだけコマンドを実行する。
+func (c Client) runOn(s Session, args ...string) error {
+	if err := c.check(s); err != nil {
+		return err
+	}
+	_, err := run(args...)
 	return err
 }
 
-// Kill は、sが今も同じセッションを指しているときだけ終了する。
+// check は、sが今も同じセッションを指しているか調べる。
 // IDはサーバーが起動し直すと$0から振り直されるので、作成時刻も比べる。
-func (c Client) Kill(s Session) error {
+func (c Client) check(s Session) error {
 	sessions, err := c.List()
 	if err != nil {
 		return err
 	}
 	for _, now := range sessions {
 		if now.ID == s.ID && now.Created == s.Created {
-			_, err := run("kill-session", "-t", s.ID)
-			return err
+			return nil
 		}
 	}
 	return ErrStale
 }
 
-// Switch は、tmuxの中から別のセッションに切り替える。
-func (Client) Switch(id string) error {
-	_, err := run("switch-client", "-t", id)
-	return err
-}
-
-func (Client) AttachCmd(id string) *exec.Cmd {
-	return exec.Command("tmux", "attach-session", "-t", id)
+// literal は、tmuxが名前の「#S」や「#(...)」を展開しないようにする。
+func literal(name string) string {
+	return strings.ReplaceAll(name, "#", "##")
 }
 
 // CurrentID は、今いるセッションのIDを返す。tmuxの外なら空文字を返す。

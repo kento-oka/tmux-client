@@ -47,16 +47,12 @@ func run() error {
 	if _, err := exec.LookPath("tmux"); err != nil {
 		return errors.New("tmuxが見つかりません。先にtmuxをインストールしてください")
 	}
-	dir, err := os.Getwd()
-	if err != nil {
-		return err
-	}
 	client := tmux.Client{}
 	currentID, err := client.CurrentID()
 	if err != nil {
 		return fmt.Errorf("今いるセッションを調べられません: %w", err)
 	}
-	_, err = tea.NewProgram(ui.New(client, currentID, dir)).Run()
+	_, err = tea.NewProgram(ui.New(client, currentID)).Run()
 	return err
 }
 

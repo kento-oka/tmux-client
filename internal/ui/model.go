@@ -19,11 +19,11 @@ const refreshInterval = 2 * time.Second
 
 type Backend interface {
 	List() ([]tmux.Session, error)
-	Create(name, dir string) (id string, err error)
-	Rename(id, name string) error
+	Create(name string) (tmux.Session, error)
+	Rename(s tmux.Session, name string) error
 	Kill(s tmux.Session) error
-	Switch(id string) error
-	AttachCmd(id string) *exec.Cmd
+	Switch(s tmux.Session) error
+	AttachCmd(s tmux.Session) (*exec.Cmd, error)
 }
 
 type mode int
@@ -41,7 +41,6 @@ const (
 type Model struct {
 	backend   Backend
 	currentID string // 空でなければ、tmuxの中で起動している
-	dir       string // 新規作成するときのディレクトリ
 	home      string // 「~」に縮めて表示するため
 
 	sessions   []tmux.Session
@@ -62,13 +61,13 @@ type Model struct {
 type tickMsg struct{}
 type detachedMsg struct{ err error }
 
-func New(b Backend, currentID, dir string) Model {
+func New(b Backend, currentID string) Model {
 	home, _ := os.UserHomeDir()
 	input := textinput.New()
 	input.Prompt = ""
 	// 日本語入力の変換候補が入力欄の位置に出るよう、端末のカーソルを使う。
 	input.SetVirtualCursor(false)
-	m := Model{backend: b, currentID: currentID, dir: dir, home: home, selectedID: currentID, input: input}
+	m := Model{backend: b, currentID: currentID, home: home, selectedID: currentID, input: input}
 	m.refresh()
 	return m
 }
@@ -88,7 +87,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tick()
 	case detachedMsg:
 		if msg.err != nil {
-			m.message = "アタッチできませんでした: " + msg.err.Error()
+			m.message = "tmuxがエラーで終了しました: " + msg.err.Error()
 		}
 		m.refresh()
 	case tea.KeyPressMsg:
@@ -121,7 +120,7 @@ func (m Model) updateList(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.move(1)
 	case "enter":
 		if s, ok := m.selected(); ok {
-			return m.enter(s.ID)
+			return m.enter(s)
 		}
 	case "n":
 		return m.startInput(modeCreate, "")
@@ -148,12 +147,9 @@ func (m Model) updateConfirmKill(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if msg.String() != "y" {
 		return m, nil
 	}
-	err := m.backend.Kill(m.target)
-	switch {
-	case errors.Is(err, tmux.ErrStale):
-		m.message = "一覧が変わったため終了しませんでした"
-	case err != nil:
-		m.message = "終了できませんでした: " + err.Error()
+	if err := m.backend.Kill(m.target); err != nil {
+		m.fail("終了", err)
+		return m, nil
 	}
 	m.refresh()
 	return m, nil
@@ -196,20 +192,21 @@ func (m Model) submitInput() (tea.Model, tea.Cmd) {
 	m.mode = modeList
 	switch mode {
 	case modeCreate:
-		id, err := m.backend.Create(name, m.dir)
+		s, err := m.backend.Create(name)
 		if err != nil {
-			m.message = "作成できませんでした: " + err.Error()
+			m.fail("作成", err)
 			return m, nil
 		}
-		m.filter, m.selectedID = "", id
+		m.filter, m.selectedID = "", s.ID
 		m.refresh()
-		return m.enter(id)
+		return m.enter(s)
 	case modeRename:
 		if name == "" || name == m.target.Name {
 			return m, nil
 		}
-		if err := m.backend.Rename(m.target.ID, name); err != nil {
-			m.message = "リネームできませんでした: " + err.Error()
+		if err := m.backend.Rename(m.target, name); err != nil {
+			m.fail("リネーム", err)
+			return m, nil
 		}
 		m.refresh()
 	}
@@ -222,17 +219,29 @@ func (m *Model) setFilter(filter string) {
 }
 
 // enter はセッションに入る。tmuxの中では入れ子になるのを避け、切り替えて終了する。
-func (m Model) enter(id string) (tea.Model, tea.Cmd) {
+func (m Model) enter(s tmux.Session) (tea.Model, tea.Cmd) {
 	if m.currentID == "" {
-		return m, tea.ExecProcess(m.backend.AttachCmd(id), func(err error) tea.Msg {
-			return detachedMsg{err}
-		})
+		cmd, err := m.backend.AttachCmd(s)
+		if err != nil {
+			m.fail("アタッチ", err)
+			return m, nil
+		}
+		return m, tea.ExecProcess(cmd, func(err error) tea.Msg { return detachedMsg{err} })
 	}
-	if err := m.backend.Switch(id); err != nil {
-		m.message = "切り替えられませんでした: " + err.Error()
+	if err := m.backend.Switch(s); err != nil {
+		m.fail("切り替え", err)
 		return m, nil
 	}
 	return m, tea.Quit
+}
+
+// fail は、操作できなかった理由を表示し、一覧を取り直す。
+func (m *Model) fail(action string, err error) {
+	m.message = action + "できませんでした: " + err.Error()
+	if errors.Is(err, tmux.ErrStale) {
+		m.message = "一覧が変わったため、" + action + "しませんでした"
+	}
+	m.refresh()
 }
 
 func (m *Model) refresh() {

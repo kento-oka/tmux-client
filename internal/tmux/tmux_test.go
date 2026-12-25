@@ -8,7 +8,7 @@ import (
 )
 
 // isolate は、普段使いのtmuxに触れないよう、専用のサーバーで動かす。
-func isolate(t *testing.T) string {
+func isolate(t *testing.T) {
 	t.Helper()
 	// macOSのt.TempDir()はソケットのパス長の上限を超えるので、/tmpの直下に作る。
 	dir, err := os.MkdirTemp("/tmp", "tm-test-")
@@ -22,7 +22,6 @@ func isolate(t *testing.T) string {
 		exec.Command("tmux", "kill-server").Run()
 		os.RemoveAll(dir)
 	})
-	return dir
 }
 
 func mustList(t *testing.T) []Session {
@@ -34,55 +33,61 @@ func mustList(t *testing.T) []Session {
 	return sessions
 }
 
-func mustCreate(t *testing.T, name, dir string) string {
+func mustCreate(t *testing.T, name string) Session {
 	t.Helper()
-	id, err := Client{}.Create(name, dir)
+	s, err := Client{}.Create(name)
 	if err != nil {
 		t.Fatalf("Create(%q): %v", name, err)
 	}
-	return id
+	return s
 }
 
 func TestSessionLifecycle(t *testing.T) {
-	dir := isolate(t)
+	isolate(t)
 	c := Client{}
 
 	if got := mustList(t); len(got) != 0 {
 		t.Fatalf("サーバーがないときの一覧 = %v, want 空", got)
 	}
 
-	unnamed := mustCreate(t, "", dir)
-	japanese := mustCreate(t, "日本語", dir)
-	if err := c.Rename(unnamed, "renamed"); err != nil {
+	unnamed := mustCreate(t, "")
+	japanese := mustCreate(t, "日本語#S") // #Sはtmuxの書式。展開されずに残ること
+	if err := c.Rename(unnamed, "-renamed#(echo x)"); err != nil {
 		t.Fatalf("Rename: %v", err)
 	}
 
-	byID := map[string]Session{}
+	names := map[string]string{}
 	for _, s := range mustList(t) {
-		byID[s.ID] = s
+		names[s.ID] = s.Name
 	}
-	if len(byID) != 2 || byID[unnamed].Name != "renamed" || byID[japanese].Name != "日本語" {
-		t.Fatalf("一覧 = %+v, want renamed と 日本語", byID)
+	if len(names) != 2 || names[unnamed.ID] != "-renamed#(echo x)" || names[japanese.ID] != "日本語#S" {
+		t.Fatalf("一覧 = %q, want -renamed#(echo x) と 日本語#S", names)
 	}
 
-	if err := c.Kill(byID[unnamed]); err != nil {
+	if err := c.Kill(unnamed); err != nil {
 		t.Fatalf("Kill: %v", err)
 	}
-	if got := mustList(t); len(got) != 1 || got[0].ID != japanese {
-		t.Fatalf("終了後の一覧 = %+v, want 日本語だけ", got)
+	if got := mustList(t); len(got) != 1 || got[0].ID != japanese.ID {
+		t.Fatalf("終了後の一覧 = %+v, want 日本語#Sだけ", got)
 	}
 }
 
-func TestKillSkipsStaleSession(t *testing.T) {
-	dir := isolate(t)
-	mustCreate(t, "keep", dir)
-
-	stale := mustList(t)[0]
+func TestStaleSessionIsLeftAlone(t *testing.T) {
+	isolate(t)
+	stale := mustCreate(t, "keep")
 	stale.Created-- // サーバーの再起動で、同じIDが別のセッションに振られた状態
-	if err := (Client{}).Kill(stale); !errors.Is(err, ErrStale) {
-		t.Fatalf("Kill = %v, want ErrStale", err)
+
+	c := Client{}
+	if err := c.Kill(stale); !errors.Is(err, ErrStale) {
+		t.Errorf("Kill = %v, want ErrStale", err)
 	}
-	if got := mustList(t); len(got) != 1 {
-		t.Fatalf("一覧 = %+v, want keepが残っている", got)
+	if err := c.Rename(stale, "changed"); !errors.Is(err, ErrStale) {
+		t.Errorf("Rename = %v, want ErrStale", err)
+	}
+	if _, err := c.AttachCmd(stale); !errors.Is(err, ErrStale) {
+		t.Errorf("AttachCmd = %v, want ErrStale", err)
+	}
+	if got := mustList(t); len(got) != 1 || got[0].Name != "keep" {
+		t.Errorf("一覧 = %+v, want keepがそのまま残っている", got)
 	}
 }
